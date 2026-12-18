@@ -2,8 +2,9 @@ name: Daily Commit
 
 on:
   schedule:
-    # UTC 01:30 = 北京时间 09:30；实际运行可能延迟。
-    - cron: '30 1 * * *'
+    # 北京时间每天 01:17、05:17、09:17、13:17、17:17、21:17
+    - cron: '17 1,5,9,13,17,21 * * *'
+      timezone: 'Asia/Shanghai'
   workflow_dispatch:
 
 permissions:
@@ -15,32 +16,60 @@ concurrency:
 
 jobs:
   commit:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       TZ: Asia/Shanghai
+
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
+      - name: 获取 main 最新版本
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
-          fetch-depth: 0
+          fetch-depth: 1
 
-      - name: Update activity log and push
+      - name: 检查当日日志并提交
         shell: bash
         run: |
           set -euo pipefail
-
           git config --local user.name "PhysicsZhang"
           git config --local user.email "69517729+PhysicsZhang@users.noreply.github.com"
 
-          printf '%s - daily update\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" >> activity.log
+          for attempt in 1 2 3; do
+            # 推送失败后，从远端最新版本重新检查，避免重复追加。
+            if (( attempt > 1 )); then
+              sleep 10
+              git fetch --no-tags --depth=1 origin main || continue
+              git switch --quiet --detach FETCH_HEAD
+            fi
 
-          git add -- activity.log
-          git commit -m "Daily update: $(date '+%Y-%m-%d')"
-          git pull --rebase origin main
-          git push origin HEAD:main
+            stamp=$(date '+%Y-%m-%d %H:%M:%S %z')
+            today=${stamp%% *}
+            echo "第 $attempt 次检查，北京时间 $stamp"
 
+            if git grep -q "^$today .* - daily update$" HEAD -- activity.log; then
+              echo "$today 已记录，跳过提交。"
+              exit 0
+            elif (( $? != 1 )); then
+              echo "::error::读取 activity.log 失败。"
+              exit 1
+            fi
+
+            printf '%s - daily update\n' "$stamp" >> activity.log
+            git add -- activity.log
+            GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp" \
+              git commit -m "Daily update: $today"
+
+            if git push origin HEAD:refs/heads/main; then
+              echo "$today 已提交并推送。"
+              exit 0
+            fi
+          done
+
+          echo "::error::三次尝试后仍未确认推送成功，请检查上方 Git 日志。"
+          exit 1
+          
 # name: Daily Commit
 
 # on:
